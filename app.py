@@ -6,21 +6,20 @@ def screen_and_backtest_trust_window(
     df: pd.DataFrame,
     min_trust_days: int = 3,
     min_trust_shares: float = 300,
-    min_capital_b: float = 5.0,
     max_capital_b: float = 80.0,
     min_turnover: float = 1.5,
     max_turnover: float = 12.0,
     min_vol_ma5: float = 2000,
     max_dist_high_pct: float = 5.0,
 ) -> tuple[pd.DataFrame, dict]:
-  """針對台股日線與籌碼資料，加入股本上下限篩選季底投信作帳候選股並回測。"""
+  """針對台股日線與籌碼資料，篩選季底投信作帳候選股並回測未來 3 日、5 日表現。"""
   data = df.copy()
   data["date"] = pd.to_datetime(data["date"])
   data = data.sort_values(["stock_id", "date"]).reset_index(drop=True)
 
   g = data.groupby("stock_id", group_keys=False)
 
-  # 1. 均線、量能、週轉率（volume 單位：張；capital_billion 單位：億元）
+  # 1. 均線、量能、週轉率
   data["vol_ma5"] = g["volume"].transform(
       lambda s: s.rolling(5, min_periods=5).mean()
   )
@@ -34,9 +33,10 @@ def screen_and_backtest_trust_window(
       lambda s: s.rolling(20, min_periods=20).mean()
   )
 
+  # 假設 volume 單位為「張」，股本單位為「億元」 -> 1 億 = 100,000 張
   data["turnover_pct"] = np.where(
       data["capital_billion"] > 0,
-      (data["volume"] / (data["capital_billion"] * 100_000)) * 100,
+      data["volume"] / (data["capital_billion"] * 100_000) * 100,
       np.nan,
   )
 
@@ -62,9 +62,10 @@ def screen_and_backtest_trust_window(
       np.nan,
   )
 
-  # 4. 篩選條件（含股本上下限）
+  # 4. 篩選條件
   cond = (
-      data["capital_billion"].between(min_capital_b, max_capital_b)
+      (data["capital_billion"] > 0)
+      & (data["capital_billion"] <= max_capital_b)
       & (data["vol_ma5"] >= min_vol_ma5)
       & (data["turnover_pct"].between(min_turnover, max_turnover))
       & (data["trust_consec_days"] >= min_trust_days)
@@ -78,7 +79,7 @@ def screen_and_backtest_trust_window(
       & (data["dist_high_pct"] <= max_dist_high_pct)
   )
 
-  # 5. 未來 3 日 / 5 日報酬與最大上漲空間
+  # 5. 計算未來 3 日、5 日報酬（以隔日開盤進場或當日收盤進場皆可調整，此處示範當日收盤進場）
   data["ret_3d_pct"] = g["close"].transform(lambda s: (s.shift(-3) / s - 1) * 100)
   data["ret_5d_pct"] = g["close"].transform(lambda s: (s.shift(-5) / s - 1) * 100)
   data["max_up_5d_pct"] = g["high"].transform(
@@ -90,28 +91,10 @@ def screen_and_backtest_trust_window(
       * 100
   )
 
-  cols_out = [
-      "date",
-      "stock_id",
-      "close",
-      "capital_billion",
-      "turnover_pct",
-      "trust_consec_days",
-      "trust_3d",
-      "dist_high_pct",
-      "ret_3d_pct",
-      "ret_5d_pct",
-      "max_up_5d_pct",
-  ]
-  signals = data.loc[cond, cols_out].copy()
+  signals = data[cond].copy()
 
   summary = {
       "total_signals": int(len(signals)),
-      "avg_capital_b": (
-          round(float(signals["capital_billion"].mean()), 2)
-          if len(signals)
-          else np.nan
-      ),
       "win_rate_3d_pct": (
           round(float((signals["ret_3d_pct"] > 0).mean() * 100), 2)
           if len(signals)
